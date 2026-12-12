@@ -8,15 +8,17 @@ local summary_fields = {
     "endless_reached", "blind_key", "blind_name", "blind_fallback",
 }
 
-local active_slot, index
+local active_slot, index, index_is_current, saved
 local function root()
     local slot = tonumber(G and G.SETTINGS and G.SETTINGS.profile) or 1
     return "comfort-run-history/p" .. slot, slot
 end
 
 local function read(path)
-    local value, err = codec.decode(fs.read(path))
-    if not value then value = codec.decode(fs.read(path .. ".bak")) end
+    local body = fs.read(path)
+    local value, err = codec.decode(body)
+    if value then return value, body end
+    value = codec.decode(fs.read(path .. ".bak"))
     if not value and err and fs.getInfo(path) then
         print("[ArchiveRecorder] Unreadable " .. path .. ": " .. tostring(err))
     end
@@ -46,14 +48,16 @@ function storage.index()
         local modern = folder .. "/index.data"
         local legacy = folder .. "/index.lua"
         local path = (fs.getInfo(modern) or fs.getInfo(modern .. ".bak")) and modern or legacy
-        local data = read(path)
+        local data, body = read(path)
         if not data and (fs.getInfo(path) or fs.getInfo(path .. ".bak")) then
             error("Cannot open archive index: " .. path)
         end
         index = data or {next_id = 1, runs = {}}
         assert(type(index.runs) == "table", "Invalid archive index")
         index.next_id = tonumber(index.next_id) or 1
+        index_is_current = path == modern and body ~= nil
         active_slot = slot
+        saved = nil
         storage.revision = storage.revision + 1
     end
     return index
@@ -94,7 +98,10 @@ function storage.report(id)
     local entry = storage.summary(id)
     if not entry then return end
     local report, _, legacy = paths(id)
-    if entry.storage == 2 then return read(report) end
+    if entry.storage == 2 then
+        local full = read(report)
+        return full
+    end
     local full = read(legacy)
     if not full then return entry end
     full.id = full.id or entry.id
@@ -116,7 +123,8 @@ function storage.blind(id, ordinal)
     local saved = read(report)
     local node = saved and saved.nodes and saved.nodes[ordinal]
     local path = node and node_path(dir, node.file)
-    return path and read(path)
+    local full = path and read(path)
+    return full
 end
 
 function storage.load(id)
@@ -137,55 +145,92 @@ function storage.load(id)
     return full
 end
 
-function storage.save(run)
+local function update_index(a, entry)
+    local position
+    for n, old in ipairs(a.runs) do
+        if old.id == entry.id then
+            position = n
+            local same = old.storage == entry.storage
+            for _, key in ipairs(summary_fields) do
+                if old[key] ~= entry[key] then
+                    same = false
+                    break
+                end
+            end
+            if same and index_is_current and a.version == 2 and a.next_id > entry.id then return end
+            break
+        end
+    end
+    local runs = {}
+    for n, old in ipairs(a.runs) do runs[n] = old end
+    if position then runs[position] = entry else table.insert(runs, 1, entry) end
+    local next_index = {version = 2, next_id = math.max(a.next_id, entry.id + 1),
+        cleared_through = a.cleared_through, runs = runs}
+    write(root() .. "/index.data", codec.encode(next_index))
+    index, index_is_current = next_index, true
+    storage.revision = storage.revision + 1
+end
+
+function storage.save(run, first_changed, depth_limit)
     local a = storage.index()
     local file, dir = paths(run.id)
+    local cached = first_changed and saved and saved.run == run and saved.file == file and saved
+    -- A failed node or report write invalidates the fast path. A full retry also
+    -- reclaims unreferenced node files left by the interrupted save.
+    saved = nil
+    local previous_body
+    local summaries = {}
+    if cached then
+        previous_body = cached.body
+    else
+        local _, body = read(file)
+        previous_body = body
+    end
     local report = {}
     for key, value in pairs(run) do
         if key ~= "nodes" and key ~= "_summary" then report[key] = value end
     end
-    local previous = read(file)
-    local previous_nodes = previous and previous.nodes or {}
-    report.nodes = {}
-    local keep = {}
+    local files, keep = {}, {}
+    local unchanged = cached and math.min(first_changed - 1, #cached.summaries) or 0
     for n, node in ipairs(run.nodes or {}) do
-        local summary = node_summary(node, n)
-        local body = codec.encode(node)
-        local old = previous_nodes[n] and previous_nodes[n].file
-        local old_path = node_path(dir, old)
-        -- Check the actual file before reusing it. A resumed game can rewind the same ordinal.
-        if old_path and (fs.read(old_path)) == body then
-            summary.file = old
+        if n <= unchanged then
+            files[n], summaries[n] = cached.files[n], cached.summaries[n]
         else
-            summary.file = n .. "-" .. love.data.encode("string", "hex", love.data.hash("sha256", body)) .. ".data"
-            local path = dir .. summary.file
-            if (fs.read(path)) ~= body then write(path, body) end
+            local body = "return " .. codec.encode_value(node, depth_limit, 2) .. "\n"
+            local name = n .. "-" .. love.data.encode("string", "hex", love.data.hash("sha256", body)) .. ".data"
+            local path = dir .. name
+            if fs.read(path) ~= body then write(path, body) end
+            local summary = node_summary(node, n)
+            summary.file = name
+            files[n], summaries[n] = name, codec.encode_value(summary, depth_limit, 2)
         end
-        report.nodes[n] = summary
-        keep[summary.file] = true
+        keep[files[n]] = true
     end
-    write(file, codec.encode(report))
+    local body = codec.encode_record(report, summaries, depth_limit)
+    if previous_body ~= body then
+        write(file, body)
+        storage.revision = storage.revision + 1
+    end
+    -- The report now references the new files, including when the index update
+    -- below fails. Keep the previous report's files until this point.
+    if cached then
+        for _, old in ipairs(cached.files) do
+            if not keep[old] then fs.remove(dir .. old) end
+        end
+    elseif fs.getInfo(dir, "directory") then
+        for _, name in ipairs(fs.getDirectoryItems(dir)) do
+            local path = node_path(dir, name)
+            if path and not keep[name] then fs.remove(path) end
+            local staged = name:match("^(.-)%.tmp$")
+            if staged and node_path(dir, staged) then fs.remove(dir .. name) end
+        end
+    end
+    if first_changed then
+        saved = {run = run, file = file, files = files, summaries = summaries, body = body}
+    end
     local entry = summarize_run(run)
     entry.storage = 2
-    local runs, found = {}, false
-    for _, old in ipairs(a.runs) do
-        if old.id == entry.id then
-            runs[#runs + 1] = entry
-            found = true
-        else
-            runs[#runs + 1] = old
-        end
-    end
-    if not found then table.insert(runs, 1, entry) end
-    local next_index = {version = 2, next_id = math.max(a.next_id, run.id + 1),
-        cleared_through = a.cleared_through, runs = runs}
-    write(root() .. "/index.data", codec.encode(next_index))
-    index = next_index
-    storage.revision = storage.revision + 1
-    for _, old in ipairs(previous_nodes) do
-        local path = node_path(dir, old.file)
-        if path and not keep[old.file] then fs.remove(path) end
-    end
+    update_index(a, entry)
 end
 
 function storage.clear()
@@ -193,7 +238,7 @@ function storage.clear()
     local folder = root()
     local cleared = {version = 2, next_id = a.next_id, cleared_through = a.next_id - 1, runs = {}}
     write(folder .. "/index.data", codec.encode(cleared))
-    index = cleared
+    index, index_is_current, saved = cleared, true, nil
     storage.revision = storage.revision + 1
     for _, entry in ipairs(a.runs) do
         local report, dir, legacy = paths(entry.id)

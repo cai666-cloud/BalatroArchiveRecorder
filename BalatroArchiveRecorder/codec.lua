@@ -1,17 +1,19 @@
 -- Data-only reader for the table literals written by both archive formats.
 local codec = {}
 
-local function encode(value, out)
+local function encode(value, out, depth, limit)
     local kind = type(value)
     if kind == "table" then
         out[#out + 1] = "{"
-        for key, entry in pairs(value) do
-            if type(key) == "number" or type(key) == "string" then
-                out[#out + 1] = "["
-                encode(key, out)
-                out[#out + 1] = "]="
-                encode(entry, out)
-                out[#out + 1] = ","
+        if depth < limit then
+            for key, entry in pairs(value) do
+                if type(key) == "number" or type(key) == "string" then
+                    out[#out + 1] = "["
+                    encode(key, out, depth + 1, limit)
+                    out[#out + 1] = "]="
+                    encode(entry, out, depth + 1, limit)
+                    out[#out + 1] = ","
+                end
             end
         end
         out[#out + 1] = "}"
@@ -27,10 +29,35 @@ local function encode(value, out)
     end
 end
 
+function codec.encode_value(value, limit, depth)
+    local out = {}
+    encode(value, out, depth or 0, limit or math.huge)
+    return table.concat(out)
+end
+
 function codec.encode(value)
-    local out = {"return "}
-    encode(value, out)
-    return table.concat(out) .. "\n"
+    return "return " .. codec.encode_value(value) .. "\n"
+end
+
+-- Reuse encoded node values while producing an ordinary archive table.
+function codec.encode_record(fields, nodes, limit)
+    local out = {"return {"}
+    for key, value in pairs(fields) do
+        if key ~= "nodes" and (type(key) == "string" or type(key) == "number") then
+            out[#out + 1] = "["
+            encode(key, out, 1, limit or math.huge)
+            out[#out + 1] = "]="
+            encode(value, out, 1, limit or math.huge)
+            out[#out + 1] = ","
+        end
+    end
+    if nodes then
+        out[#out + 1] = '["nodes"]={'
+        out[#out + 1] = table.concat(nodes, ",")
+        out[#out + 1] = "}"
+    end
+    out[#out + 1] = "}\n"
+    return table.concat(out)
 end
 
 local escapes = {a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v"}

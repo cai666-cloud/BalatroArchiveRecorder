@@ -2,20 +2,19 @@ local storage = require("balatro_archive_recorder.storage")
 local codec = require("balatro_archive_recorder.codec")
 local recorder = {}
 local purchase_stats_cache
-local dirty
+local run_state
 
 local win_saved_id = nil
 local CURRENT_KEY = "balatro_run_archive_current"
 local ARCHIVE_VERSION = 2
--- 2000 而不是原版的 500：一局一个文件，500 这个数字只影响 index 的大小，不影响单局文件。
--- 2000 局时 index 约 4 万个常量，离 LuaJIT 的 65,536 还有余量；再往上 index 自己就会撞墙。
+local RECORD_DEPTH = 8
 -- A blind normally gives 4 hands + 3 discards; 40 leaves room for mods that hand out more.
 local MAX_HAND_PLAYS_PER_BLIND = 40
 -- Warn once per blind if a shop produces far more actions than expected. A normal blind is under
 -- 30; 200 costs about 17 KB and 400 constants, still harmless -- the point is to catch a mod that
 -- runs away, not to throttle anything.
 local SHOP_ITEM_WARN = 200
-local warned_nodes = {}
+local warned_nodes = setmetatable({}, {__mode = "k"})
 local MAX_FINAL_CARDS = 140
 local function now_text()
     if os and os.date then
@@ -27,7 +26,7 @@ end
 
 local function plain_copy(value, depth)
     depth = depth or 0
-    if depth > 8 then return nil end
+    if depth > RECORD_DEPTH then return nil end
     if type(value) ~= "table" then return value end
 
     local out = {}
@@ -177,14 +176,34 @@ local function current_run_record()
     return current
 end
 
-local function upsert_run(run, should_save)
-    if not should_save or not run or not run.id then return end
-    local is_current = run == current_run_record()
-    local ok, err = pcall(storage.save, plain_copy(run))
+local function state_for(run)
+    if not run_state or run_state.run ~= run then
+        run_state = {run = run, archive_from = 1, checkpoint_from = 1, nodes = {}}
+    end
+    return run_state
+end
+
+local function mark_changed(run, ordinal)
+    local state = state_for(run)
+    state.dirty = true
+    state.checkpoint = nil
+    if ordinal then
+        state.archive_from = math.min(state.archive_from, ordinal)
+        state.checkpoint_from = math.min(state.checkpoint_from, ordinal)
+    end
+end
+
+local function upsert_run(run)
+    if not run or not run.id then return end
+    local state = run == current_run_record() and state_for(run)
+    local ok, err = pcall(storage.save, run, state and state.archive_from, RECORD_DEPTH)
     if not ok then
         print("[ArchiveRecorder] Save failed: " .. tostring(err))
     end
-    if is_current then dirty = not ok end
+    if state then
+        state.dirty = not ok
+        if ok then state.archive_from = math.huge end
+    end
     return ok
 end
 
@@ -234,7 +253,7 @@ local function abandon_open_runs(a)
                 backfill_final_from_nodes(full)
                 full.status, full.result = "abandoned", "abandoned"
                 full.finished_at, full.updated_at = full.finished_at or stamp, stamp
-                upsert_run(full, true)
+                upsert_run(full)
             end
         end
     end
@@ -281,7 +300,7 @@ local function create_new_run_record()
     }
 
     G.GAME[CURRENT_KEY] = current
-    upsert_run(current, true)
+    upsert_run(current)
     return current
 end
 
@@ -330,6 +349,7 @@ local function append_event(kind, card, extra)
     if type(nodes) ~= "table" or #nodes == 0 then return end
 
     local node = nodes[#nodes]
+    mark_changed(current, #nodes)
     node.shop = node.shop or { packs = 0, purchased = 0, rerolls = 0, vouchers = {} }
     node.shop.items = node.shop.items or {}
 
@@ -395,7 +415,6 @@ local function append_event(kind, card, extra)
             tostring(current.id), tostring(node.label), count))
     end
     current.updated_at = now_text()
-    dirty = true
 end
 
 -- === tarot spawn: Judgement / The Soul / Emperor / High Priestess / The Fool ===
@@ -488,6 +507,7 @@ local function append_hand(kind)
     local nodes = current.nodes
     if type(nodes) ~= "table" or #nodes == 0 then return end
     local node = nodes[#nodes]
+    mark_changed(current, #nodes)
     node.hand_plays = node.hand_plays or {}
     local plays = node.hand_plays
     plays[#plays + 1] = {
@@ -501,11 +521,11 @@ local function append_hand(kind)
     -- extra hands indefinitely. Dropping the oldest is preferable to a runaway file.
     if #plays > MAX_HAND_PLAYS_PER_BLIND then table.remove(plays, 1) end
     current.updated_at = now_text()
-    dirty = true
 end
 
 local function snapshot_final_state(current)
     if not current or not G or not G.GAME then return end
+    mark_changed(current)
     local blind_key, blind_name, blind_fallback = blind_data()
 
     current.updated_at = now_text()
@@ -596,7 +616,7 @@ local function finalize_run(result)
     end
 
     G.GAME[CURRENT_KEY] = current
-    return upsert_run(current, true)
+    return upsert_run(current)
 end
 
 -- One record per blind node: which poker hands were played in that blind, the chips it took, the
@@ -667,6 +687,7 @@ local function begin_blind()
         jokers = joker_keys(),
         at = now_text()
     }
+    mark_changed(current, #current.nodes)
     -- Fallback win (user decision, 2026-12-05): reaching act 9 means the act-8 boss was cleared.
     -- win_game() stays the primary signal; this covers the paths where it never runs (a console
     -- jump, a mod that skips the win screen, an odd blind_on_deck at the time end_round fires).
@@ -683,7 +704,7 @@ local function begin_blind()
             print("[BalatroRunArchive] act-9 win capture failed: " .. tostring(saved))
         end
     end
-    upsert_run(current, true)
+    upsert_run(current)
 end
 
 -- A skipped blind still owns a node. It carries no score, but it is where the tag and anything the
@@ -735,8 +756,9 @@ local function begin_skipped_blind(tag)
         jokers = joker_keys(),
         at = now_text()
     }
+    mark_changed(current, #nodes)
     current.updated_at = now_text()
-    upsert_run(current, true)
+    upsert_run(current)
 end
 
 -- Fills in the numbers that only exist once the round is over. end_round defers its own work into
@@ -765,6 +787,7 @@ local function capture_node()
     end)
 
     local round_state = G.GAME.current_round or {}
+    mark_changed(current, #nodes)
     -- If the blind was still unnamed at blind start, fill it in now that the round is complete.
     if not node.blind_name or node.blind_name == "" then
         local key, name, fallback = blind_data()
@@ -777,7 +800,7 @@ local function capture_node()
     node.hands_left = tonumber(round_state.hands_left) or 0
     node.discards_left = tonumber(round_state.discards_left) or 0
     node.hands = hands
-    upsert_run(current, true)
+    upsert_run(current)
 end
 
 -- The shop totals between two blinds: packs opened, cards bought, rerolls spent, vouchers claimed.
@@ -791,12 +814,13 @@ local function capture_shop()
     if type(nodes) ~= "table" or #nodes == 0 then return end
     local node = nodes[#nodes]
     local shop = node.shop
+    if type(shop) == "table" and shop.finalized then return end
+    mark_changed(current, #nodes)
     if type(shop) ~= "table" then
         shop = {}
         node.shop = shop
     end
     shop.items = shop.items or {}
-    if shop.finalized then return end
 
     local packs = 0
     local round_state = G.GAME.current_round or {}
@@ -830,7 +854,7 @@ local function capture_shop()
     current.last_purchased = purchased
     current.last_vouchers = {}
     for _, key in ipairs(vouchers) do current.last_vouchers[key] = true end
-    upsert_run(current, true)
+    upsert_run(current)
 end
 
 local function offers(area)
@@ -852,38 +876,38 @@ end
 local function current_shop()
     local run = current_run_record()
     local node = run and run.nodes and run.nodes[#run.nodes]
-    return node and node.shop
+    return node and node.shop, run
 end
 
 local observed_pack_area, pack_key, pack_price
 local function capture_pack_offers()
     local area = G.pack_cards
     if not in_pack_state() or not area or area == observed_pack_area or #(area.cards or {}) == 0 then return end
-    local shop = current_shop()
+    local shop, current = current_shop()
     if not shop then return end
+    mark_changed(current, #current.nodes)
     observed_pack_area = area
     shop.pack_offers = shop.pack_offers or {}
     shop.pack_offers[#shop.pack_offers + 1] = {key = pack_key, price = pack_price, cards = offers(area)}
-    dirty = true
     pack_key, pack_price = nil, nil
 end
 
 local function capture_shop_offers()
     if G.STATE ~= G.STATES.SHOP or not G.shop_jokers or not G.shop_booster or not G.shop_vouchers then return end
-    local shop = current_shop()
+    local shop, current = current_shop()
     if not shop then return end
     local cards, vouchers, boosters = G.shop_jokers.cards, G.shop_vouchers.cards, G.shop_booster.cards
     if #cards + #vouchers + #boosters == 0 then return end
     local rerolls = G.GAME.round_scores.times_rerolled.amt
     local previous = shop.offers and shop.offers[#shop.offers]
     if previous and previous.roll == rerolls then return end
+    mark_changed(current, #current.nodes)
     shop.offers = shop.offers or {}
     shop.offers[#shop.offers + 1] = {
         roll = rerolls, cards = offers(G.shop_jokers),
         vouchers = not previous and offers(G.shop_vouchers) or nil,
         boosters = not previous and offers(G.shop_booster) or nil,
     }
-    dirty = true
 end
 
 local function capture_offers()
@@ -919,16 +943,30 @@ function Game:update(...)
 end
 
 local original_save_run = save_run
+local function encode_checkpoint(current, state)
+    if state.checkpoint then return state.checkpoint end
+    local nodes = current.nodes
+    local parts = state.nodes
+    local count = nodes and #nodes or 0
+    for n = state.checkpoint_from, count do
+        parts[n] = codec.encode_value(nodes[n], RECORD_DEPTH, 2)
+    end
+    for n = #parts, count + 1, -1 do parts[n] = nil end
+    local encoded = codec.encode_record(current, nodes and parts, RECORD_DEPTH)
+    local checkpoint = love.data.encode("string", "base64", love.data.compress("string", "zlib", encoded, 1))
+    state.checkpoint, state.checkpoint_from = checkpoint, math.huge
+    return checkpoint
+end
+
 function save_run(...)
     local current = current_run_record()
     if not current or in_pack_state() then return original_save_run(...) end
     observe_offers()
-    if dirty then upsert_run(current, true) end
+    local state = state_for(current)
+    if state.dirty then upsert_run(current) end
+    if G.F_NO_SAVING == true then return original_save_run(...) end
     local game = G.GAME
-    local encoded_ok, checkpoint = pcall(function()
-        local encoded = codec.encode(plain_copy(current))
-        return love.data.encode("string", "base64", love.data.compress("string", "zlib", encoded, 1))
-    end)
+    local encoded_ok, checkpoint = pcall(encode_checkpoint, current, state)
     if not encoded_ok then
         print("[ArchiveRecorder] Checkpoint compression failed: " .. tostring(checkpoint))
         -- Keep a small fallback pointer to the last committed archive record.
@@ -949,6 +987,7 @@ if original_game_start_run then
             -- Any run start clears the win guard. "Continue" (savetext) reuses the loaded record
             -- and does not go through create_new_run_record, which used to leave the guard set.
             win_saved_id = nil
+            run_state = nil
             observed_pack_area, pack_key, pack_price = nil, nil, nil
             local raw = args and args.savetext and G.GAME[CURRENT_KEY]
             local archive_id = type(raw) == "string" and raw:match("^archive:(%d+)$")
@@ -956,7 +995,7 @@ if original_game_start_run then
             if checkpoint and tonumber(checkpoint.id)
                 and tonumber(checkpoint.id) > (storage.index().cleared_through or 0) then
                 G.GAME[CURRENT_KEY] = checkpoint
-                upsert_run(checkpoint, true)
+                upsert_run(checkpoint)
             elseif not args or not args.savetext then
                 create_new_run_record()
             else
@@ -975,7 +1014,7 @@ G.FUNCS.buy_from_shop = function(e)
     local id = e and e.config and e.config.id or nil
     local result = original_buy_from_shop(e)
     if result ~= false and card then
-        append_event(id == "buy_and_use" and "buy" or "buy", card, id)
+        append_event("buy", card, id)
     end
     return result
 end
@@ -1051,6 +1090,7 @@ function check_and_set_high_score(score, amt)
                 current.best_hand_score = math.max(tonumber(current.best_hand_score) or 0, n)
             end
             current.updated_at = now_text()
+            mark_changed(current)
             -- Same call also carries the score of THIS hand (state_events.lua:1033 passes
             -- hand_chips*mult). Scoring is blocking, so the last play without a score on the
             -- current blind is the one that just finished. Discards never get one.
@@ -1062,6 +1102,7 @@ function check_and_set_high_score(score, amt)
                         for i = #plays, 1, -1 do
                             if plays[i].kind == "play" and plays[i].chips == nil then
                                 plays[i].chips = math.floor(n)
+                                mark_changed(current, #nodes)
                                 break
                             end
                         end
@@ -1248,6 +1289,7 @@ recorder.api = {
     clear = function()
         storage.clear()
         if G and G.GAME then G.GAME[CURRENT_KEY] = nil end
+        run_state = nil
     end,
 
     profile = function()
