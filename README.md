@@ -1,27 +1,73 @@
 # Balatro Archive Recorder
 
-对局记录器是 Balatro 的后台模组，只依赖 Lovely 0.10.0。它记录每局的盲注、出牌、商店交易、进店与重掷报价，以及已打开卡包的全部候选牌。
+Balatro 对局记录器是一个只依赖 Lovely 的后台模组。它把每局的盲注、出牌、商店报价和卡包选择保存在本地，供对局历史、账本和其他模组读取。它适合复盘一局的决策，也可以用来开发统计或导出工具。
 
-## 安装
+## 记录什么
 
-下载仓库源码，将其中的 `BalatroArchiveRecorder` 文件夹复制到 Balatro 的 `Mods` 目录，然后重启游戏。Windows 的模组目录是 `%APPDATA%\Balatro\Mods`。
+- **对局概览**记录种子、卡组、赌注、结果、最高单手得分和结束时的牌组、小丑及牌型等级。
+- **盲注和出牌**包括进入或跳过的盲注、每手打出的牌及其得分、弃牌、盲注结束时的筹码和余下次数。
+- **商店和卡包**保留初始报价、每次重掷后的新报价、实际交易、商店结算，以及打开卡包后可选的全部候选牌和最终选择。账本按实际交易或使用统计，报价和候选牌保留在盲注明细里。
+- **续玩和回退**通过随游戏存档写入的检查点实现。加载旧检查点可以恢复当时的记录。旧版档案也可以读取。
 
-需要游戏内界面时，可额外安装对局历史或账本。[对局历史和账本](https://github.com/haotiangod/BalatroRunArchive)
+## 安装与使用
 
-## 档案与读取接口
+1. 安装 Lovely。项目在 Windows 上使用 Lovely 0.10.0 测试，覆盖了单独安装记录器、搭配对局历史与账本，以及同时启用 Steamodded 的环境。[Lovely Injector](https://github.com/ethangreen-dev/lovely-injector)
+2. 下载并解压仓库源码，把里面的 `BalatroArchiveRecorder` 模组文件夹复制到 `%APPDATA%\Balatro\Mods`。安装后应能找到 `%APPDATA%\Balatro\Mods\BalatroArchiveRecorder\lovely.toml`。
+3. 重启游戏，开始一局。需要在游戏里查看记录时，可另装对局历史和账本。[对局历史和账本](https://github.com/haotiangod/BalatroRunArchive)
 
-档案保存在 `comfort-run-history/pN`，每个档位单独管理。新版读取旧版 `index.lua` 和 `runs/N.lua`。新写入的记录有一份单局报告，并按局内序号保存盲注。标签如 `1-2` 用于显示。
+仓库目前是私有测试仓库。想试用、测试兼容性或接入自己的模组，可以请维护者开通访问权限。获得权限后，可下载源码 ZIP、提交 Issue 或发起 Pull Request。[下载源码 ZIP](https://github.com/haotiangod/BalatroArchiveRecorder/archive/refs/heads/main.zip)
 
-兼容接口由 `BalatroArchiveRecorder.api` 提供，当前版本为 2。
+## 存档位置
+
+Windows 上的档案位于 `%APPDATA%\Balatro\comfort-run-history\pN`，其中 `N` 对应 Balatro 档位。备份时复制整个 `comfort-run-history` 文件夹。
+
+| 文件 | 内容 |
+| --- | --- |
+| `index.data` | 档位的对局列表与摘要 |
+| `runs/<id>/report.data` | 单局报告、盲注目录及交易摘要 |
+| `runs/<id>/blinds/<序号>-<哈希>.data` | 单个盲注的出牌、交易、报价和卡包明细 |
+
+盲注按局内序号定位。`1-1`、`1-2` 等是用于显示的标签，同一局里可能重复。旧版 `index.lua` 和 `runs/<id>.lua` 可以直接读取。
+
+## 常见问题
+
+- **装好以后在哪里看？** 记录器在后台运行。游戏内浏览入口由对局历史和账本提供。[对局历史和账本](https://github.com/haotiangod/BalatroRunArchive)
+- **能补录过去的对局吗？** 记录从启用模组后开始。此前已经由兼容版本写下的档案可以继续读取。
+- **长局的开销有多大？** 1.0.2 复用已保存盲注的编码结果，索引内容相同时跳过写盘。在本机的 240 个盲注、500 条历史记录基准里，连续修改末尾盲注时，记录器单次保存的中位耗时从约 167 ms 降到 9.3 ms。商店报价和卡包候选仍会增加档案体积，单局报告和原版存档中的完整检查点也会随对局增长。
+- **其他模组会影响记录吗？** 记录器通过 Lovely 接入游戏事件。改写商店、卡包或结算流程的模组如果绕过这些事件，对应记录可能缺失。
+- **遇到缺记录、卡顿或启动问题怎么办？** 提交 Issue 时请附上 Balatro、Lovely、记录器的版本，启用的相关模组、复现步骤，以及 `%APPDATA%\Balatro\Mods\lovely\log` 下的对应日志片段。能复现时，也欢迎附上种子、底注和盲注。[报告问题](https://github.com/haotiangod/BalatroArchiveRecorder/issues)
+
+## 开发与接入
+
+采集逻辑源自 ZhiSunian 的 Balatro Comfort Pack 对局历史模块，由 tinycat 拆成独立记录器，随后加入逐盲注存储、续玩检查点和商店报价采集。[上游项目](https://github.com/kekeasure/balatro-custom-mods)
+
+`lovely.toml` 负责加载模块，`recorder.lua` 采集游戏事件并提供 API，`storage.lua` 管理按档位写入的档案，`codec.lua` 读写档案数据。其他模组可以在游戏启动后检查 `BalatroArchiveRecorder.api`，通过版本 2 的接口读取当前档位的数据。
+
+```lua
+local recorder = rawget(_G, 'BalatroArchiveRecorder')
+local api = recorder and recorder.api
+if api and api.version == 2 then
+    local latest = api.runs()[1]
+    local report = latest and api.report(latest.id)
+    local first = report and report.nodes and report.nodes[1]
+    local blind = first and api.blind(latest.id, first.ordinal)
+    if blind then print(blind.label, blind.chips) end
+end
+```
 
 | 接口 | 用途 |
 | --- | --- |
-| `runs()` | 当前档位的对局摘要 |
-| `report(id)` | 读取单局概览及盲注目录 |
-| `blind(id, ordinal)` | 按局内序号读取一个盲注及其报价和交易 |
-| `purchases()` | 按类别汇总交易记录 |
-| `purchase_set(item)` | 按统一的交易口径判定一个事件的统计类别 |
+| `runs()` | 读取当前档位的对局摘要，最新记录在前 |
+| `report(id)` | 读取单局报告和盲注目录 |
+| `blind(id, ordinal)` | 按局内序号读取一个盲注的完整明细 |
+| `load(id)` | 读取完整对局，适合按局导出 |
+| `purchases()` | 按类别汇总实际交易与使用记录 |
+| `purchase_nodes(key, set)` | 查找指定卡牌的交易或使用发生在哪几局和哪些盲注 |
+| `purchase_set(item)` | 按账本口径判定单个事件的统计类别 |
+| `revision()` | 获取档案变更编号，供调用方判断何时刷新缓存 |
+
+提交修复或新功能时，请在 Pull Request 里写明涉及哪些游戏流程、使用了什么加载环境，以及如何验证。
 
 ## 许可证
 
-本项目使用 GPL-3.0，完整条款见 [LICENSE](LICENSE)。采集逻辑源自 ZhiSunian 的 Balatro Comfort Pack 对局历史模块，经 tinycat 改为独立记录器，新增安全解析、单盲注拆分、续玩检查点和商店报价采集。[原始项目](https://github.com/kekeasure/balatro-custom-mods)
+项目采用 GPL-3.0。使用、修改和分发请遵循许可证条款。[完整许可证](LICENSE)
