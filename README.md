@@ -15,7 +15,7 @@ Balatro 对局记录器是一个只依赖 Lovely 的后台模组。它把每局�
 2. 下载并解压仓库源码，把里面的 `BalatroArchiveRecorder` 模组文件夹复制到 `%APPDATA%\Balatro\Mods`。安装后应能找到 `%APPDATA%\Balatro\Mods\BalatroArchiveRecorder\lovely.toml`。
 3. 重启游戏，开始一局。需要在游戏里查看记录时，可另装对局历史和账本。[对局历史和账本](https://github.com/haotiangod/BalatroRunArchive)
 
-仓库目前是私有测试仓库。想试用、测试兼容性或接入自己的模组，可以请维护者开通访问权限。获得权限后，可下载源码 ZIP、提交 Issue 或发起 Pull Request。[下载源码 ZIP](https://github.com/haotiangod/BalatroArchiveRecorder/archive/refs/heads/main.zip)
+仓库现已公开。欢迎下载源码试用、提交 Issue 反馈兼容性问题，或发起 Pull Request。[下载源码 ZIP](https://github.com/haotiangod/BalatroArchiveRecorder/archive/refs/heads/main.zip)
 
 ## 存档位置
 
