@@ -1,0 +1,29 @@
+[manifest]
+version = "1.0.0"
+priority = 10
+
+[[patches]]
+[patches.module]
+source = "codec.lua"
+before = "main.lua"
+name = "balatro_archive_recorder.codec"
+
+[[patches]]
+[patches.module]
+source = "storage.lua"
+before = "main.lua"
+name = "balatro_archive_recorder.storage"
+
+[[patches]]
+[patches.module]
+source = "recorder.lua"
+before = "main.lua"
+name = "balatro_archive_recorder.recorder"
+
+[[patches]]
+[patches.pattern]
+target = "main.lua"
+pattern = "G:start_up()"
+position = "after"
+match_indent = true
+payload = "require('balatro_archive_recorder.recorder')"

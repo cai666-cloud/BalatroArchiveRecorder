@@ -1,0 +1,16 @@
+{
+  "id": "BalatroArchiveRecorder",
+  "name": "Archive Recorder / 对局记录器",
+  "author": [
+    "ZhiSunian (original Run History module)",
+    "tinycat (standalone port)"
+  ],
+  "description": "Records Balatro runs, blinds, shop offers, and booster choices.",
+  "prefix": "balatroarchiverecorder",
+  "version": "1.0.1",
+  "main_file": "main.lua",
+  "priority": -10,
+  "dependencies": [
+    "Lovely"
+  ]
+}
