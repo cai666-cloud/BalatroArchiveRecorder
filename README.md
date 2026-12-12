@@ -13,7 +13,7 @@ Balatro 对局记录器是一个只依赖 Lovely 的后台模组。它把每局�
 
 1. 安装 Lovely。项目在 Windows 上使用 Lovely 0.10.0 测试，覆盖了单独安装记录器、搭配对局历史与账本，以及同时启用 Steamodded 的环境。[Lovely Injector](https://github.com/ethangreen-dev/lovely-injector)
 2. 下载并解压仓库源码，把里面的 `BalatroArchiveRecorder` 模组文件夹复制到 `%APPDATA%\Balatro\Mods`。安装后应能找到 `%APPDATA%\Balatro\Mods\BalatroArchiveRecorder\lovely.toml`。
-3. 重启游戏，开始一局。需要在游戏里查看记录时，可另装对局历史和账本。[对局历史和账本](https://github.com/haotiangod/BalatroRunArchive)
+3. 重启游戏，开始一局。需要在游戏里查看记录时，可按需安装两个独立界面。[对局历史](https://github.com/haotiangod/BalatroRunArchive) · [账本浏览器](https://github.com/haotiangod/BalatroArchiveBrowser) · [三个模组整合包](https://github.com/haotiangod/BalatroRunArchive/releases/latest)
 
 仓库现已公开。欢迎下载源码试用、提交 Issue 反馈兼容性问题，或发起 Pull Request。[下载源码 ZIP](https://github.com/haotiangod/BalatroArchiveRecorder/archive/refs/heads/main.zip)
 
@@ -31,7 +31,7 @@ Windows 上的档案位于 `%APPDATA%\Balatro\comfort-run-history\pN`，其中 `
 
 ## 常见问题
 
-- **装好以后在哪里看？** 记录器在后台运行。游戏内浏览入口由对局历史和账本提供。[对局历史和账本](https://github.com/haotiangod/BalatroRunArchive)
+- **装好以后在哪里看？** 记录器在后台运行。游戏内浏览入口由对局历史和账本提供。[对局历史](https://github.com/haotiangod/BalatroRunArchive) · [账本浏览器](https://github.com/haotiangod/BalatroArchiveBrowser)
 - **能补录过去的对局吗？** 记录从启用模组后开始。此前已经由兼容版本写下的档案可以继续读取。
 - **长局的开销有多大？** 1.0.2 复用已保存盲注的编码结果，索引内容相同时跳过写盘。在本机的 240 个盲注、500 条历史记录基准里，连续修改末尾盲注时，记录器单次保存的中位耗时从约 167 ms 降到 9.3 ms。商店报价和卡包候选仍会增加档案体积，单局报告和原版存档中的完整检查点也会随对局增长。
 - **其他模组会影响记录吗？** 记录器通过 Lovely 接入游戏事件。改写商店、卡包或结算流程的模组如果绕过这些事件，对应记录可能缺失。
